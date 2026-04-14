@@ -1,0 +1,171 @@
+import streamlit as st
+import pandas as pd
+import sqlite3
+from datetime import date
+import io
+
+# --- CONFIGURAÇÃO VISUAL (ESTÉTICA ROXA BSL PRO) ---
+st.set_page_config(page_title="BSL - Basketball Star League", page_icon="🏀", layout="wide")
+
+def aplicar_estilo_bsl():
+    st.markdown("""
+        <style>
+        .stApp { background-color: #1A0033; color: #E0B0FF; }
+        [data-testid="stSidebar"] { background-color: #310062; }
+        .stButton>button { 
+            background: linear-gradient(45deg, #7B1FA2, #9C27B0); 
+            color: white; border-radius: 12px; border: none; font-weight: bold;
+        }
+        .stMetric { 
+            background-color: #2D0052; padding: 20px; border-radius: 15px; 
+            border: 1px solid #7B1FA2; box-shadow: 0 4px 15px rgba(0,0,0,0.5);
+        }
+        h1, h2, h3 { color: #D187FF; text-transform: uppercase; letter-spacing: 2px; }
+        .stDataFrame { background-color: #2D0052; border-radius: 10px; }
+        .stTextInput>div>div>input, .stSelectbox>div>div>div {
+            background-color: #3B007A; color: white; border: 1px solid #7B1FA2;
+        }
+        </style>
+    """, unsafe_allow_html=True)
+
+aplicar_estilo_bsl()
+
+# --- BANCO DE DADOS ---
+conn = sqlite3.connect('bsl_master.db', check_same_thread=False)
+c = conn.cursor()
+
+def init_db():
+    c.execute('CREATE TABLE IF NOT EXISTS times (nome TEXT PRIMARY KEY, capitao TEXT)')
+    c.execute('CREATE TABLE IF NOT EXISTS jogadores (nome TEXT, time TEXT)')
+    c.execute('''CREATE TABLE IF NOT EXISTS jogos 
+                 (id INTEGER PRIMARY KEY AUTOINCREMENT, t_a TEXT, p_a INT, t_b TEXT, p_b INT, data TEXT)''')
+    conn.commit()
+
+init_db()
+
+# --- LOGIN ---
+if 'logado' not in st.session_state:
+    st.session_state['logado'] = False
+
+if not st.session_state['logado']:
+    st.title("🏀 BSL LOGIN")
+    senha = st.text_input("Senha da Liga:", type="password")
+    if st.button("Acessar Painel"):
+        if senha == "bsl123":
+            st.session_state['logado'] = True
+            st.rerun()
+        else:
+            st.error("Senha incorreta!")
+else:
+    # --- APP PRINCIPAL ---
+    st.sidebar.title("💜 BSL MENU")
+    menu = ["🏠 Dashboard", "👥 Times & Elencos", "➕ Registrar Jogo", "🏆 Classificação"]
+    escolha = st.sidebar.radio("Navegar", menu)
+
+    # --- DASHBOARD ---
+    if escolha == "🏠 Dashboard":
+        st.title("🏀 Basketball Star League")
+        df_times = pd.read_sql_query('SELECT * FROM times', conn)
+        df_jogos = pd.read_sql_query('SELECT * FROM jogos', conn)
+        
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Equipes", len(df_times))
+        c2.metric("Partidas", len(df_jogos))
+        pts = (df_jogos['p_a'].sum() + df_jogos['p_b'].sum()) if not df_jogos.empty else 0
+        c3.metric("Pontos Totais", int(pts))
+
+        st.divider()
+        st.subheader("Últimos Resultados")
+        if not df_jogos.empty:
+            st.table(df_jogos.tail(5))
+        else:
+            st.info("Nenhum jogo registrado.")
+
+    # --- TIMES E ELENCOS ---
+    elif escolha == "👥 Times & Elencos":
+        st.subheader("Gerenciar Equipes")
+        col_t1, col_t2 = st.columns(2)
+        
+        with col_t1:
+            with st.form("Novo Time"):
+                n_time = st.text_input("Nome do Time")
+                n_cap = st.text_input("Nome do Capitão")
+                if st.form_submit_button("Cadastrar Time"):
+                    try:
+                        c.execute('INSERT INTO times VALUES (?,?)', (n_time, n_cap))
+                        conn.commit()
+                        st.success("Time registrado!")
+                    except: st.error("Time já existe.")
+
+        with col_t2:
+            times_list = pd.read_sql_query('SELECT nome FROM times', conn)['nome'].tolist()
+            if times_list:
+                with st.form("Novo Jogador"):
+                    n_jog = st.text_input("Nome do Jogador")
+                    t_sel = st.selectbox("Time", times_list)
+                    if st.form_submit_button("Adicionar ao Elenco"):
+                        c.execute('INSERT INTO jogadores VALUES (?,?)', (n_jog, t_sel))
+                        conn.commit()
+                        st.success(f"{n_jog} agora é do {t_sel}!")
+
+    # --- REGISTRAR JOGO ---
+    elif escolha == "➕ Registrar Jogo":
+        st.subheader("Súmula de Partida")
+        times = pd.read_sql_query('SELECT nome FROM times', conn)['nome'].tolist()
+        if len(times) >= 2:
+            with st.container():
+                c1, c_vs, c2 = st.columns([3, 1, 3])
+                t_a = c1.selectbox("Time Casa", times)
+                p_a = c1.number_input("Placar Casa", min_value=0, step=1)
+                c_vs.markdown("<h2 style='text-align:center'>VS</h2>", unsafe_allow_html=True)
+                t_b = c2.selectbox("Time Fora", times, index=1)
+                p_b = c2.number_input("Placar Fora", min_value=0, step=1)
+                
+                dt = st.date_input("Data do Jogo", date.today())
+                if st.button("Finalizar Partida"):
+                    if t_a != t_b:
+                        c.execute('INSERT INTO jogos (t_a, p_a, t_b, p_b, data) VALUES (?,?,?,?,?)', 
+                                  (t_a, p_a, t_b, p_b, str(dt)))
+                        conn.commit()
+                        st.success("Resultado computado com sucesso!")
+                    else: st.error("Selecione times diferentes.")
+        else: st.warning("Cadastre pelo menos 2 times.")
+
+    # --- CLASSIFICAÇÃO ---
+    elif escolha == "🏆 Classificação":
+        st.subheader("Tabela Oficial BSL")
+        jogos = pd.read_sql_query('SELECT * FROM jogos', conn)
+        times = pd.read_sql_query('SELECT nome FROM times', conn)['nome'].tolist()
+        
+        stats = []
+        for t in times:
+            v, d, pf, pc = 0, 0, 0, 0
+            for _, j in jogos.iterrows():
+                if j['t_a'] == t:
+                    pf += j['p_a']; pc += j['p_b']
+                    if j['p_a'] > j['p_b']: v += 1
+                    else: d += 1
+                elif j['t_b'] == t:
+                    pf += j['p_b']; pc += j['p_a']
+                    if j['p_b'] > j['p_a']: v += 1
+                    else: d += 1
+            stats.append({"Time": t, "J": v+d, "V": v, "D": d, "PP": pf, "Saldo": pf-pc})
+        
+        df_rank = pd.DataFrame(stats).sort_values(by=["V", "Saldo"], ascending=False)
+        st.dataframe(df_rank, use_container_width=True)
+        
+        # EXPORTAÇÃO EXCEL
+        buffer = io.BytesIO()
+        with pd.ExcelWriter(buffer, engine='xlsxwriter') as writer:
+            df_rank.to_excel(writer, index=False, sheet_name='Ranking')
+        
+        st.download_button(
+            label="📥 Baixar Tabela em Excel",
+            data=buffer.getvalue(),
+            file_name="classificacao_bsl.xlsx",
+            mime="application/vnd.ms-excel"
+        )
+
+    if st.sidebar.button("Logoff"):
+        st.session_state['logado'] = False
+        st.rerun()
